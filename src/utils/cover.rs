@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Thumbnail size in pixels.
+/// Thumbnail size in pixels. Width must be a multiple of 8.
 pub const THUMB_W: usize = 200;
 pub const THUMB_H: usize = 300;
 /// One bit per pixel, 1 = white, 0 = black (same layout as the screen picture).
@@ -12,6 +12,7 @@ pub const THUMB_BYTES: usize = THUMB_W / 8 * THUMB_H;
 /// Anything bigger than this is not a normal book, so we give up.
 const MAX_XML_BYTES: u64 = 512 * 1024;
 
+/// What `prepare` did for one book.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prepared {
     /// A thumbnail was already saved from an earlier start.
@@ -21,7 +22,6 @@ pub enum Prepared {
     /// No usable cover: the home page will draw a plain box with the title.
     Placeholder,
 }
-
 
 /// A short fixed name for the saved thumbnail, made from the book's file name
 /// and size. Short 8-character names work on any SD card format, and if you
@@ -49,6 +49,8 @@ fn read_cache(path: &Path) -> Option<Option<Vec<u8>>> {
 }
 
 fn write_cache(path: &Path, thumb: Option<&[u8]>) -> io::Result<()> {
+    // The SD card's file system can append to an old file instead of replacing it.
+    let _ = fs::remove_file(path);
     let mut f = fs::File::create(path)?;
     match thumb {
         Some(t) => {
@@ -58,6 +60,12 @@ fn write_cache(path: &Path, thumb: Option<&[u8]>) -> io::Result<()> {
         None => f.write_all(&[0])?,
     }
     Ok(())
+}
+
+/// Deletes the saved thumbnail of one book. Call this BEFORE deleting the book
+/// itself (the saved name is made from the book's name and size).
+pub fn delete_thumb(books_dir: &Path, cache_dir: &Path, name: &str) {
+    let _ = fs::remove_file(cache_file(books_dir, cache_dir, name));
 }
 
 /// Loads the saved thumbnail for one book. `None` means "draw a placeholder"
@@ -182,7 +190,7 @@ fn find_cover_path<R: Read + io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<S
         }
     }
 
-    // Way 3 : an image whose id or file name says "cover".
+    // Way 3 (guess): an image whose id or file name says "cover".
     if chosen.is_none() {
         chosen = items.iter().find(|i| {
             i.2.starts_with("image/")
@@ -247,7 +255,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;

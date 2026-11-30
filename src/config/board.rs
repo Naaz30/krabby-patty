@@ -2,6 +2,7 @@ use esp_idf_svc::hal::{
     gpio::{Gpio1, Gpio10, Gpio11, Gpio12, Gpio13, Gpio2, Gpio3, Gpio4, Gpio5, Gpio6, Gpio7, Gpio8, Gpio9},
     peripherals::Peripherals,
     spi::{SPI2, SPI3},
+    modem::Modem,
 };
 
 /// Every pin of the DIY e-reader, with a name for what it does.
@@ -27,6 +28,9 @@ pub struct Board {
     pub btn_page: Gpio1<'static>,  // next page
     pub btn_power: Gpio2<'static>, // confirm / hold to sleep
     pub btn_menu: Gpio3<'static>,  // previous / menu
+
+    // The Wi-Fi radio (for the upload mode)
+    pub modem: Modem<'static>,
 }
 
 impl Board {
@@ -50,6 +54,8 @@ impl Board {
             btn_page: p.pins.gpio1,
             btn_power: p.pins.gpio2,
             btn_menu: p.pins.gpio3,
+
+            modem: p.modem,
         }
     }
 }

@@ -11,13 +11,13 @@ use embedded_graphics::{
 use crate::utils::gfx::Framebuffer;
 use crate::utils::reader_font;
 
-// --- Page layout (pixels)
+// --- Page layout (pixels). Held upright the page is 1072 wide and 1440 tall.
 const PAGE_W: i32 = 1072;
 const PAGE_H: i32 = 1440;
 const MARGIN_X: i32 = 70; // empty space left and right of the text
 const TOP_Y: i32 = 70; // empty space above the first line
 const BOTTOM_H: i32 = 120; // space at the bottom for the progress bar
-const LINE_H: i32 = 62; // line spacing
+const LINE_H: i32 = 62; // line spacing (Crimson Text 48 px)
 const PARA_GAP: i32 = 16; // extra space between paragraphs
 /// Height available for text on one page.
 const TEXT_H: i32 = PAGE_H - TOP_Y - BOTTOM_H;
@@ -74,11 +74,20 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Forgets where you stopped in a book (deletes its saved place).
+    /// Call this BEFORE deleting the book itself (the saved name is made from
+    /// the book's name and size).
+    pub fn forget(books_dir: &Path, progress_dir: &Path, name: &str) {
+        let path = books_dir.join(name);
+        let _ = fs::remove_file(progress_dir.join(progress_name(&path, name)));
+    }
+
     /// Opens a book and goes to the page you stopped at last time
+    /// (or the start, if you never read it).
     ///
-    /// `name` is the book's file name.
+    /// `name` is the book's file name
     /// `progress_dir` is a folder on the SD card where the place you stopped
-    /// is saved.
+    /// is saved (it is created if it does not exist).
     pub fn open(books_dir: &Path, progress_dir: &Path, name: &str) -> Result<Reader, Why> {
         let path = books_dir.join(name);
         let lower = name.to_ascii_lowercase();
@@ -101,7 +110,6 @@ impl Reader {
 
         let _ = fs::create_dir_all(progress_dir);
         let progress_file = progress_dir.join(progress_name(&path, name));
-        log::info!("{}", progress_file.display());
 
         let mut r = Reader {
             source,
@@ -117,7 +125,7 @@ impl Reader {
             turns: 0,
         };
 
-        // Go back to where we stopped.
+        // Go back to where we stopped: (chapter, offset in that chapter's text).
         let (ch, off) = r.read_progress().unwrap_or((0, 0));
         let ch = ch.min(r.chapters.len() - 1);
         r.load_chapter(ch);
@@ -239,7 +247,6 @@ impl Reader {
         let label = format!("{}%", pct);
         reader_font::draw(fb, &label, (PAGE_W - reader_font::text_width(&label)) / 2, PAGE_H - 62);
     }
-
 
     /// Called after every page change: count it and remember the place.
     fn turned(&mut self) {
@@ -375,18 +382,21 @@ impl Reader {
         s.chars().map(|c| self.adv[(c as usize).min(255)]).sum()
     }
 
-
     fn save_progress(&self) {
         let (ch, off) = self.position();
-        let _ = fs::remove_file(&self.progress_file); // start from an empty file
+        // The SD card's file system can append to an old file instead of replacing
+        // it, so remove the old file first: it then only ever holds the latest place.
+        let _ = fs::remove_file(&self.progress_file);
         if let Err(e) = fs::write(&self.progress_file, format!("{} {}\n", ch, off)) {
             log::warn!("could not save reading position: {e}");
         }
     }
 
+    /// Reads the saved place. If the file has several lines, the LAST one counts.
     fn read_progress(&self) -> Option<(usize, usize)> {
         let s = fs::read_to_string(&self.progress_file).ok()?;
-        let mut it = s.split_whitespace();
+        let line = s.lines().rev().find(|l| !l.trim().is_empty())?;
+        let mut it = line.split_whitespace();
         Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
     }
 }
@@ -428,6 +438,7 @@ fn paragraphs(text: &str) -> Vec<(usize, usize)> {
     }
     out
 }
+
 
 /// The font only has the first 256 characters, so fancy punctuation is
 /// replaced with plain look-alikes and anything else unknown with '?'.
@@ -605,7 +616,6 @@ fn entity(name: &str) -> Option<char> {
     })
 }
 
-
 /// The chapters of an EPUB, in reading order (the "spine" in the .opf file).
 fn epub_chapters<R: Read + io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<Vec<Chapter>, Why> {
     let container = read_text(zip, "META-INF/container.xml")?;
@@ -700,7 +710,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;
